@@ -175,7 +175,8 @@ def get_document_summary(document_id: str) -> str:
         return f"Error getting document summary: {str(e)}" + _version_footer()
 
 @mcp.tool()
-def upload_document(file_path: str, file_type: str = "auto", collection_id: str = None) -> str:
+def upload_document(file_path: str, file_type: str = "auto", collection_id: str = None,
+                    text_only: bool = False) -> str:
     """
     Upload a new document to the knowledge base.
 
@@ -185,6 +186,8 @@ def upload_document(file_path: str, file_type: str = "auto", collection_id: str 
         file_path: Absolute path to the file
         file_type: Type hint (pdf, audio, video, epub, or "auto" for detection)
         collection_id: Optional UUID of collection to add document to
+        text_only: True for a verbatim source (a law, a contract): indexed and searchable,
+            but never summarized or rewritten by an LLM
 
     Returns:
         Document ID and processing status.
@@ -227,7 +230,8 @@ def upload_document(file_path: str, file_type: str = "auto", collection_id: str 
                 original_filename=filename,
                 file_type=file_type,
                 status='pending',
-                collection_id=collection_id
+                collection_id=collection_id,
+                metadata_={'text_only': True} if text_only else None,
             )
 
             # Copy file to uploads
@@ -255,6 +259,8 @@ def upload_document(file_path: str, file_type: str = "auto", collection_id: str 
             output += f"- **ID:** {doc.id}\n"
             output += f"- **Type:** {file_type}\n"
             output += f"- **Status:** Processing started\n"
+            if text_only:
+                output += "- **Text only:** no summary or concepts will be generated\n"
 
             if collection_id:
                 coll = Collection.query.get(collection_id)

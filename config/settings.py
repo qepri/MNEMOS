@@ -83,7 +83,21 @@ class Settings(BaseSettings):
     # Chunking
     CHUNK_SIZE: int = 1024
     CHUNK_OVERLAP: int = 100
-    
+
+    # Retrieval
+    # Both search passes fetch a wider candidate pool than the final top_k so
+    # fusion, reranking and MMR have something to choose from:
+    # pool = clamp(top_k * MULTIPLIER, MIN_CANDIDATES, 200).
+    RETRIEVAL_CANDIDATE_MULTIPLIER: int = 4
+    RETRIEVAL_MIN_CANDIDATES: int = 40
+    # Cross-encoder reranking of the fused pool. "auto" enables it only when
+    # embeddings run locally on CUDA - on CPU a 568M-param reranker adds
+    # seconds per query. "true"/"false" force it. Load failures degrade to the
+    # fused order rather than failing the query.
+    RERANKER_ENABLED: str = "auto"
+    RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
+    RERANK_CANDIDATES: int = 30
+
     # Vision / Diagram Extraction
     VISION_ENABLED: bool = False          # Set True to describe diagrams via vision LLM
     VISION_MODEL: str = ""                # Override model for vision calls (e.g. deepseek-vl2). Empty = use active LLM model.

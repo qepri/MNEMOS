@@ -1,4 +1,3 @@
-from sentence_transformers import SentenceTransformer
 from typing import List, Union
 from config.settings import settings
 from app.utils.hardware import HardwareDetector
@@ -12,10 +11,18 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 logger = logging.getLogger(__name__)
 
 
-@functools.lru_cache(maxsize=512)
 def _cached_embed_query(text: str) -> List[float]:
-    """Module-level cached embedding for single query strings."""
-    return EmbedderService().embed(text)
+    """Cached query embedding, keyed by the configured model as well as the text,
+    so a model switch inside one process never serves a vector from the old space."""
+    return _cached_embed_query_for(settings.EMBEDDING_PROVIDER, settings.EMBEDDING_MODEL, text)
+
+
+@functools.lru_cache(maxsize=512)
+def _cached_embed_query_for(provider: str, model: str, text: str) -> List[float]:
+    return EmbedderService()._embed_query_uncached(text)
+
+
+_cached_embed_query.cache_clear = _cached_embed_query_for.cache_clear
 
 
 class EmbedderService:
@@ -40,6 +47,7 @@ class EmbedderService:
 
                 def _load_model(dev):
                     """Try online load first; fall back to local cache if network unavailable."""
+                    from sentence_transformers import SentenceTransformer  # lazy: ~900 MB with torch (011 debt D1)
                     try:
                         return SentenceTransformer(settings.EMBEDDING_MODEL, device=dev)
                     except Exception as e:
@@ -93,8 +101,42 @@ class EmbedderService:
             return cls._client
 
     def embed_query(self, text: str) -> List[float]:
-        """Embed a single query string with LRU caching (normalized for cache hits)."""
-        return _cached_embed_query(text.strip().lower())
+        """Embed a single query string with LRU caching.
+
+        Only whitespace is normalized: documents are embedded with their
+        original casing, so lowercasing the query (as this once did, for cache
+        hits) made query and passage vectors subtly asymmetric.
+        """
+        return _cached_embed_query(text.strip())
+
+    def _embed_query_uncached(self, text: str) -> List[float]:
+        """The query form (feature 011, contract section 6).
+
+        Local: SentenceTransformer.encode_query, which applies the model's own
+        "query" prompt when it defines one (Qwen3-Embedding) and is a plain
+        encode otherwise (bge-m3, so its vectors are unchanged). Remote
+        providers get the bare text, as before.
+        """
+        if settings.EMBEDDING_PROVIDER != "local":
+            return self.embed(text)
+        model = self.get_instance()
+        encode_query = getattr(model, "encode_query", None)
+        if encode_query is None:  # sentence-transformers older than 5.0
+            return self.embed(text)
+        try:
+            vectors = encode_query([text], convert_to_numpy=True, normalize_embeddings=False,
+                                   show_progress_bar=False)
+        except RuntimeError as e:
+            # Same fallback as _embed_local: VRAM is shared with llama.cpp.
+            if "out of memory" not in str(e).lower():
+                raise
+            logger.warning("GPU OOM embedding a query. Retrying on CPU.")
+            model.to('cpu')
+            vectors = encode_query([text], convert_to_numpy=True, normalize_embeddings=False,
+                                   show_progress_bar=False)
+        if isinstance(vectors, np.ndarray):
+            vectors = vectors.tolist()
+        return vectors[0]
 
     def embed(self, texts: Union[str, List[str]]) -> Union[List[float], List[List[float]]]:
         """

@@ -101,14 +101,19 @@ import { ToastrService } from 'ngx-toastr';
                 })
               </p>
               <div class="space-y-2">
-                @for (source of message().sources; track source.document + source.location) {
+                @for (source of message().sources; track (source.citation ?? '') + source.document + source.location) {
                   <div
                     [class]="isContextSource(source)
                       ? 'text-xs bg-panel/50 p-2 rounded-lg border border-divider/50 cursor-pointer hover:bg-hover transition-colors opacity-60 hover:opacity-100'
                       : 'text-xs bg-panel p-3 rounded-lg border border-divider cursor-pointer hover:bg-hover transition-colors'"
                     (click)="openSourceModal(source)">
                     <div class="font-semibold text-primary mb-1 flex items-center justify-between gap-2">
-                      <span class="truncate">{{ source.document }}</span>
+                      <span class="truncate">
+                        @if (source.citation) {
+                          <span class="text-accent font-normal mr-1">[{{ source.citation }}]</span>
+                        }
+                        {{ source.document }}
+                      </span>
                       <div class="flex items-center gap-1 shrink-0">
                         @if (isGraphSource(source)) {
                           <span class="text-accent opacity-70 text-xs">🕸</span>
@@ -283,7 +288,14 @@ export class MessageBubbleComponent {
 
   handleCitation(sourceName: string) {
     if (this.message().sources) {
-      // Try exact match first, then partial
+      // Numbered citation [n] -> the source carrying the same number.
+      if (/^\d+$/.test(sourceName)) {
+        const n = Number(sourceName);
+        const numbered = this.message().sources?.find(s => s.citation === n);
+        if (numbered) this.openSourceModal(numbered);
+        return;
+      }
+      // Legacy [Source: filename]: exact match first, then partial
       const source = this.message().sources?.find(s =>
         s.document === sourceName ||
         s.document.includes(sourceName) ||

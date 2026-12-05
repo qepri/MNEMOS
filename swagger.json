@@ -372,20 +372,82 @@
           },
           "sources": {
             "type": "array",
+            "description": "One entry per numbered context passage (adjacent chunks are merged), plus web results. The answer cites passages as [n], matching `citation`.",
             "items": {
               "type": "object",
               "properties": {
+                "citation": {
+                  "type": "integer",
+                  "example": 1,
+                  "description": "Passage number cited in the answer as [n]. Absent on web sources."
+                },
                 "document": {
                   "type": "string",
                   "example": "research_paper.pdf"
                 },
-                "chunk": {
+                "document_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "file_type": {
+                  "type": "string",
+                  "example": "pdf"
+                },
+                "chunk_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Best-ranked chunk in the passage"
+                },
+                "chunk_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "description": "All chunks merged into the passage, in reading order"
+                },
+                "location": {
+                  "type": "string",
+                  "example": "pp. 3–4",
+                  "description": "Page range, or mm:ss–mm:ss for audio/video"
+                },
+                "page_number": {
+                  "type": "integer",
+                  "nullable": true,
+                  "example": 3
+                },
+                "start_time": {
+                  "type": "number",
+                  "nullable": true
+                },
+                "end_time": {
+                  "type": "number",
+                  "nullable": true
+                },
+                "text": {
                   "type": "string",
                   "example": "The self-attention mechanism computes attention weights..."
                 },
-                "page": {
-                  "type": "integer",
-                  "example": 3
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "chunk",
+                    "context",
+                    "graph_node",
+                    "graph_chunk",
+                    "web"
+                  ],
+                  "description": "`context` = passage made only of neighbouring chunks pulled in for continuity"
+                },
+                "score": {
+                  "type": "number",
+                  "nullable": true,
+                  "example": 0.82,
+                  "description": "0–1 relevance (reranker score, or cosine similarity without a reranker)"
+                },
+                "metadata": {
+                  "type": "object",
+                  "nullable": true
                 }
               }
             }
@@ -904,6 +966,11 @@
                     "type": "string",
                     "description": "YouTube URL (alternative to file upload)",
                     "example": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                  },
+                  "text_only": {
+                    "type": "string",
+                    "description": "\"true\" for a verbatim source (a law, a regulation, a contract): it is extracted, chunked and embedded as usual, but never summarized or sent to concept extraction, and LLM backfill skips it. Stored in metadata.text_only.",
+                    "example": "true"
                   }
                 }
               }
@@ -1356,6 +1423,24 @@
         "responses": {
           "200": {
             "description": "Backfill complete"
+          },
+          "409": {
+            "description": "Concept vectors cannot be written now: the library embedding model does not match the configuration (`mismatch`, `unrecorded`) or a re-embed is running (`reembed_active`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -3051,6 +3136,24 @@
         "responses": {
           "202": {
             "description": "Reprocessing started"
+          },
+          "409": {
+            "description": "Concept vectors cannot be written now (library embedding model `mismatch`, `unrecorded`, `partial`, `unknown`, or a re-embed running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -3649,6 +3752,239 @@
           },
           "404": {
             "description": "Video not found or not ready"
+          }
+        }
+      }
+    },
+    "/api/settings/reembed": {
+      "post": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Re-embed the library",
+        "description": "Queue a re-embed of every chunk and concept with the configured EMBEDDING_MODEL. The task snapshots the current vectors first (stages: snapshot, resize, chunks, concepts, index, record). Rollback is CLI-only: `flask reembed-rollback --yes`.",
+        "responses": {
+          "202": {
+            "description": "Queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "started"
+                    },
+                    "task_id": {
+                      "type": "string"
+                    },
+                    "target_model": {
+                      "type": "string",
+                      "example": "BAAI/bge-m3"
+                    },
+                    "target_dimension": {
+                      "type": "integer",
+                      "example": 1024
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not started: a document is being processed (`documents_processing`, with `documents`), the concept graph is being rebuilt (`graph_reprocess_active`), or a re-embed or rollback is already running (`reembed_active`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "documents_processing",
+                        "graph_reprocess_active",
+                        "reembed_active"
+                      ]
+                    },
+                    "documents": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/reembed/status/{task_id}": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Re-embed progress",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Celery state; while PROGRESS, `stage` (snapshot, resize, chunks, concepts, index, record) and `done`/`total`; on SUCCESS `result`; on FAILURE `error` (a snapshot failure reads `snapshot failed: ...` and leaves every vector unchanged)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "task_id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "stage": {
+                      "type": "string"
+                    },
+                    "done": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "result": {
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/embedding-status": {
+      "get": {
+        "tags": [
+          "Settings"
+        ],
+        "summary": "Embedding model status",
+        "description": "The library's embedding model record against the configuration. `mismatch` / `unrecorded` / `partial` (a re-embed did not finish) / `unknown` (the guard cannot read its tables): vector search is off (keyword-only) and vector writes wait. Always 200.",
+        "responses": {
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "ok",
+                        "unset",
+                        "mismatch",
+                        "unrecorded",
+                        "partial",
+                        "unknown"
+                      ]
+                    },
+                    "configured": {
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "type": "string"
+                        },
+                        "dimension": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "record": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "model": {
+                          "type": "string"
+                        },
+                        "dimension": {
+                          "type": "integer"
+                        },
+                        "set_by": {
+                          "type": "string",
+                          "enum": [
+                            "migration",
+                            "ingest",
+                            "reembed",
+                            "rollback",
+                            "adopt"
+                          ]
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "snapshot": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "model": {
+                          "type": "string"
+                        },
+                        "dimension": {
+                          "type": "integer"
+                        },
+                        "chunks": {
+                          "type": "integer"
+                        },
+                        "concepts": {
+                          "type": "integer"
+                        },
+                        "created_at": {
+                          "type": "string"
+                        },
+                        "run_state": {
+                          "type": "string",
+                          "enum": [
+                            "running",
+                            "done",
+                            "restored"
+                          ],
+                          "description": "running: the last re-embed did not finish (state `partial`)"
+                        }
+                      }
+                    },
+                    "reembed_active": {
+                      "type": "boolean",
+                      "description": "The Redis key mnemos:reembed:active is set (ingest waits). It can outlive a run that was killed."
+                    },
+                    "reembed_running": {
+                      "type": "boolean",
+                      "description": "A re-embed, rollback or concept backfill holds the database lock right now."
+                    },
+                    "index_present": {
+                      "type": "boolean",
+                      "nullable": true,
+                      "description": "The chunk HNSW index exists (false: vector search is an exact scan until `flask embedding-rebuild-index --yes`)."
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

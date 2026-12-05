@@ -30,6 +30,17 @@ logger = logging.getLogger(__name__)
 
 EMBED_BATCH_SIZE = 100
 
+
+class WritesBlocked(RuntimeError):
+    """Vector writes became blocked while the task ran (feature 011 guard).
+
+    process_document_task catches it and defers the document; nothing was saved.
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(f"vector writes blocked: {reason}")
+        self.reason = reason
+
 # langdetect code -> PostgreSQL text search configuration. Must stay in sync
 # with chunk_ts_config() in the a006 migration and RAGService._PG_LANG_MAP:
 # if index-time and query-time configurations disagree, keyword search
@@ -279,6 +290,13 @@ def stage_embed_and_save(doc, text_chunks: list, language: str, embedder=None) -
         record_stage(doc, 'embed', 'skipped', reason='no content extracted')
         return 0
 
+    # Feature 011: re-check right before the first vector is written. Extraction
+    # (a long transcription, say) can outlast a guard change made elsewhere.
+    from app.services import embedding_record
+    reason = embedding_record.writes_blocked()
+    if reason:
+        raise WritesBlocked(reason)
+
     embedder = embedder or EmbedderService()
     total = len(text_chunks)
     logger.info(f"Generating embeddings for {total} chunks...")
@@ -309,6 +327,10 @@ def stage_embed_and_save(doc, text_chunks: list, language: str, embedder=None) -
         logger.info(f"Saved chunks {batch_start + 1}-{batch_start + len(batch)}/{total}")
 
     db.session.commit()
+    # Feature 011: the first vectors of an empty library name its model. An
+    # existing record is never overwritten here (ON CONFLICT DO NOTHING).
+    if embedding_record.record_first_ingest():
+        logger.info("Recorded the library embedding model from the first ingest")
     elapsed = time.time() - started
     logger.info(f"Embeddings + save complete in {elapsed:.2f}s ({total / elapsed:.1f} chunks/sec)")
 

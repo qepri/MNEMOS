@@ -554,7 +554,29 @@ def backfill_concepts():
     """
     from app.models.knowledge_graph import Concept
     from app.services.embedder import EmbedderService
+    from app.services import embedding_record
 
+    def _refused(reason):
+        return jsonify({
+            'error': 'Concept vectors cannot be written now: the library embedding model '
+                     'does not match the configuration, or a re-embed is running. '
+                     'See GET /api/settings/embedding-status.',
+            'reason': reason,
+        }), 409
+
+    # The shared side of the re-embed's database lock, held until the commit:
+    # a re-embed or rollback cannot start while it is held, and it is refused
+    # while one runs (it would otherwise write around the snapshot).
+    with embedding_record.writer_lock() as held:
+        if not held:
+            return _refused(embedding_record.REEMBED_ACTIVE)
+        blocked = embedding_record.writes_blocked()
+        if blocked:
+            return _refused(blocked)
+        return _backfill_concepts_locked(Concept, EmbedderService)
+
+
+def _backfill_concepts_locked(Concept, EmbedderService):
     docs = db.session.query(Document).filter(Document.metadata_.isnot(None)).all()
     added = 0
     embedder = EmbedderService()

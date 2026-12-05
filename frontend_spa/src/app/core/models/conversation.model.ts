@@ -20,6 +20,10 @@ export interface Message {
 }
 
 export interface MessageSource {
+  /** Passage number the model cites as [n] (absent on web and pre-010 sources). */
+  citation?: number;
+  chunk_id?: string;
+  chunk_ids?: string[];
   document: string;
   document_id?: string;
   page_number?: number;

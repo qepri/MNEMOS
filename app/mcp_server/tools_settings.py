@@ -211,3 +211,53 @@ def get_system_stats() -> str:
 
     except Exception as e:
         return f"Error getting system stats: {str(e)}" + _version_footer()
+
+
+@mcp.tool()
+def get_embedding_status() -> str:
+    """
+    Check whether the library's stored vectors match the configured embedding model.
+
+    States: ok (vector search on), unset (empty library), mismatch or unrecorded
+    (vector search is off and retrieval is keyword-only until an operator fixes
+    the configuration or re-embeds). Read-only: re-embedding and rollback are
+    operator actions with no MCP tool, on purpose.
+
+    Returns:
+        The state, the configured model, the library's record, the rollback
+        snapshot (if any) and whether a re-embed is running.
+
+    Example:
+        - "Is vector search working?" → get_embedding_status()
+    """
+    try:
+        from app.services import embedding_record
+
+        with flask_app.app_context():
+            status = embedding_record.status()
+        configured, record, snapshot = status["configured"], status["record"], status["snapshot"]
+        output = "# Embedding Model Status\n\n"
+        output += f"- **State:** {status['state']}\n"
+        output += f"- **Configured:** {configured['model']} ({configured['dimension']})\n"
+        if record:
+            output += (f"- **Library record:** {record['model']} ({record['dimension']}), "
+                       f"set by {record['set_by']} at {record['updated_at']}\n")
+        else:
+            output += "- **Library record:** none\n"
+        if snapshot:
+            output += (f"- **Rollback snapshot:** {snapshot['model']} ({snapshot['dimension']}), "
+                       f"{snapshot['chunks']} chunks, {snapshot['concepts']} concepts, "
+                       f"taken {snapshot['created_at']}, re-embed {snapshot['run_state']}\n")
+        else:
+            output += "- **Rollback snapshot:** none\n"
+        output += f"- **Re-embed running:** {'yes' if status.get('reembed_running') else 'no'}\n"
+        if status["reembed_active"] and not status.get("reembed_running"):
+            output += "- **Re-embed key:** left by a run that stopped (operator: `flask reembed-clear-lock`)\n"
+        if status.get("index_present") is False:
+            output += "- **Chunk HNSW index:** missing; vector search is an exact scan (operator: `flask embedding-rebuild-index --yes`)\n"
+        if status["state"] in embedding_record.BLOCKING_STATES:
+            output += ("\nVector search is disabled: results are keyword-only, and new documents "
+                       "wait. An operator resolves it with `flask embedding-status`.\n")
+        return output + _version_footer()
+    except Exception as e:
+        return f"Error getting embedding status: {str(e)}" + _version_footer()

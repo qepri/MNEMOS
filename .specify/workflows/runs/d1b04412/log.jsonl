@@ -1,6 +1,0 @@
-{"event": "step_started", "step_id": "specify", "type": "command", "timestamp": "2026-05-31T19:58:28.505781+00:00"}
-{"event": "step_completed", "step_id": "specify", "status": "completed", "timestamp": "2026-05-31T19:59:41.399649+00:00"}
-{"event": "step_started", "step_id": "review-spec", "type": "gate", "timestamp": "2026-05-31T19:59:41.401650+00:00"}
-{"event": "step_completed", "step_id": "review-spec", "status": "failed", "timestamp": "2026-05-31T19:59:41.402650+00:00"}
-{"event": "workflow_aborted", "step_id": "review-spec", "timestamp": "2026-05-31T19:59:41.402650+00:00"}
-{"event": "workflow_finished", "status": "aborted", "timestamp": "2026-05-31T19:59:41.404650+00:00"}

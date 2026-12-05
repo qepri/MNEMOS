@@ -124,8 +124,10 @@ def search_documents_advanced(
 
                 if doc_sources:
                     output += "### Document Sources\n\n"
-                    for src in doc_sources[:10]:
-                        output += f"- **{src.get('document', 'Unknown')}** {src.get('location', '')}\n"
+                    # The answer cites passages as [n]; list them under the same numbers.
+                    for src in doc_sources:
+                        num = f"[{src['citation']}] " if src.get('citation') else "- "
+                        output += f"{num}**{src.get('document', 'Unknown')}** {src.get('location', '')}\n"
 
                 if web_sources:
                     output += "\n### Web Sources\n\n"

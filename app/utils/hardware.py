@@ -2,7 +2,6 @@
 Hardware detection and optimization utilities.
 Auto-detects GPU capabilities and recommends optimal batch sizes.
 """
-import torch
 import logging
 from typing import Dict, Optional
 
@@ -28,6 +27,7 @@ class HardwareDetector:
                 'supports_fp16': bool
             }
         """
+        import torch  # lazy (011 debt D1)
         if cls._cache is not None:
             return cls._cache
 
@@ -124,6 +124,7 @@ class HardwareDetector:
         Returns:
             str: Actual device to use ('cuda', 'mps', or 'cpu')
         """
+        import torch  # lazy (011 debt D1)
         # Auto mode - use detected device
         if requested_device == "auto":
             device = cls.get_device()

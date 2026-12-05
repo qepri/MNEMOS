@@ -2,8 +2,7 @@
 # macos-native.sh — run MNEMOS natively on macOS (Apple Silicon), no container runtime.
 #
 # Same processes as docker-compose: the Flask app under gunicorn and the Celery worker, plus the Redis
-# they share. Postgres (with pgvector) and Ollama are expected to be already running on the host, the
-# same assumption docker-compose.mac.yml makes.
+# they share. Postgres (with pgvector) and Ollama are expected to be already running on the host.
 #
 #   scripts/macos-native.sh install   create .venv-macos and install the pinned dependencies (CPU build)
 #   scripts/macos-native.sh up        start Redis (if needed), run migrations, start app + worker

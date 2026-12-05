@@ -9,6 +9,7 @@ import { ChatPreferences } from '@core/models';
 import { LlmSelectorComponent } from '@shared/components/llm-selector/llm-selector.component';
 import { LlmGenerationParamsComponent } from '../llm-generation-params/llm-generation-params.component';
 import { SettingsSystemPromptsComponent } from '../settings-system-prompts/settings-system-prompts.component';
+import { EmbeddingStatus, embeddingBanner, reembedRefusalMessage, reembedStageLabel } from './reembed-status';
 
 @Component({
     selector: 'app-settings-chat-tab',
@@ -23,17 +24,32 @@ export class SettingsChatTabComponent {
 
     // Re-embed task state
     reembedState = signal<string | null>(null);   // null | 'PENDING' | 'PROGRESS' | 'SUCCESS' | 'FAILURE'
-    reembedStage = signal<string>('');             // 'chunks' | 'concepts'
+    reembedStage = signal<string>('');             // snapshot | resize | chunks | concepts | index | record
+    reembedStageLabel = computed(() => reembedStageLabel(this.reembedStage()));
     reembedDone = signal<number>(0);
     reembedTotal = signal<number>(0);
     private reembedPoller: any = null;
+
+    // Library embedding model vs the configuration (feature 011 guard).
+    embeddingStatus = signal<EmbeddingStatus | null>(null);
+    embeddingBanner = computed(() => embeddingBanner(this.embeddingStatus()));
+
+    async loadEmbeddingStatus() {
+        try {
+            this.embeddingStatus.set(
+                await firstValueFrom(this.http.get<EmbeddingStatus>('/api/settings/embedding-status'))
+            );
+        } catch {
+            // Status is advisory; the page works without it.
+        }
+    }
 
     async handleReembedLibrary() {
         const ok = window.confirm(
             'Re-embed ALL documents and concepts with the current embedding model?\n\n' +
             'This can take minutes to hours depending on corpus size.\n' +
-            'It is strongly recommended to back up your database first ' +
-            '(see CLAUDE.md for the pg_dump command).\n\n' +
+            'The current vectors are saved first, so the change can be undone with ' +
+            '`flask reembed-rollback --yes`. Backing up the database is still recommended.\n\n' +
             'Continue?'
         );
         if (!ok) return;
@@ -45,7 +61,11 @@ export class SettingsChatTabComponent {
             this.toastr.info(`Re-embedding to ${res.target_model} (${res.target_dimension}d)`, 'Re-embed started');
             this.pollReembed(res.task_id);
         } catch (e: any) {
-            this.toastr.error(e.error?.error || 'Failed to start re-embed', 'Error');
+            if (e.status === 409) {
+                this.toastr.warning(reembedRefusalMessage(e.error), 'Re-embed not started');
+            } else {
+                this.toastr.error(e.error?.error || 'Failed to start re-embed', 'Error');
+            }
         }
     }
 
@@ -66,10 +86,12 @@ export class SettingsChatTabComponent {
                     clearInterval(this.reembedPoller);
                     this.reembedPoller = null;
                     this.toastr.success('Library re-embedded successfully', 'Done');
+                    this.loadEmbeddingStatus();
                 } else if (r.state === 'FAILURE') {
                     clearInterval(this.reembedPoller);
                     this.reembedPoller = null;
                     this.toastr.error(r.error || 'Re-embed failed', 'Error');
+                    this.loadEmbeddingStatus();  // a failed run leaves the library `partial`
                 }
             } catch {
                 // transient network errors — keep polling
@@ -99,6 +121,7 @@ export class SettingsChatTabComponent {
     private didAutoCreate = false;
 
     constructor() {
+        this.loadEmbeddingStatus();
         effect(() => {
             const selector = this.chatSelector();
             // Wait for the real saved preferences to arrive first: LlmSelectorComponent

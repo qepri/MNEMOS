@@ -205,8 +205,11 @@ def get_article(concept_name: str):
 
     concept = db.session.query(Concept).filter(func.lower(Concept.name) == norm).first()
 
-    if not concept:
-        # Fuzzy fallback via vector similarity
+    from app.services import embedding_record
+    if not concept and embedding_record.vectors_usable():
+        # Fuzzy fallback via vector similarity (document form: a name matched
+        # against concept names). Skipped when the stored vectors are another
+        # model's (feature 011 guard).
         try:
             from app.services.embedder import EmbedderService
             embedder = EmbedderService()
@@ -260,12 +263,14 @@ def search_concepts():
     seen_ids = {c.id for c in prefix_hits}
     results = [_concept_to_stub(c) for c in prefix_hits]
 
-    # 2. If we still have room, fill with vector similarity
-    if len(results) < limit:
+    # 2. If we still have room, fill with vector similarity. The user's text is
+    # a query (query form); skipped when the stored vectors are another model's.
+    from app.services import embedding_record
+    if len(results) < limit and embedding_record.vectors_usable():
         try:
             from app.services.embedder import EmbedderService
             embedder = EmbedderService()
-            query_vec = embedder.embed([q])[0]
+            query_vec = embedder.embed_query(q)
 
             vector_hits = (
                 db.session.query(Concept)

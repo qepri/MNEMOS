@@ -8,3 +8,4 @@ from app.models.memory import UserMemory
 from app.models.knowledge_graph import Concept, HyperEdge, HyperEdgeMember
 from app.models.section import DocumentSection
 from app.models.videomix import VideoMixProject, VideoMixScript, VideoMixRenderJob
+from app.models.embedding_record import LibraryEmbeddingModel, EmbeddingSnapshotMeta, EmbeddingSnapshot

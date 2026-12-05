@@ -187,6 +187,12 @@ node_modules/
 !AGENTS.md
 !TASKS.md
 !specs/**/*.md
+# Agent tooling (tracked in the private repo; stripped before publishing to the public one)
+!.claude/agents/*.md
+!.claude/skills/**/*.md
+!.opencode/commands/*.md
+!.specify/**/*.md
+.specify/extensions/.cache/
 
 # Unversioned folder
 unversioned/

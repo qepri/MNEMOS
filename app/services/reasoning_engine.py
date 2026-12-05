@@ -25,7 +25,10 @@ class ReasoningEngine:
         if concept:
             return concept
             
-        # 2. Fuzzy Match
+        # 2. Fuzzy Match (feature 011: never across two vector spaces)
+        from app.services import embedding_record
+        if not embedding_record.vectors_usable():
+            return None
         try:
             embedder = EmbedderService()
             query_vec = embedder.embed([name])[0]
@@ -73,6 +76,10 @@ class ReasoningEngine:
             return f"Goal concept '{goal_concept_name}' not found (and no close matches)."
             
         logger.info(f"Starting traversal from {start_node.name} to {goal_node.name}. Semantic Leap: {use_semantic_leap}")
+        # Feature 011: a semantic leap compares concept vectors, which must not
+        # come from two models (mismatch, or a re-embed half done).
+        from app.services import embedding_record
+        vectors_ok = embedding_record.vectors_usable()
 
         # 2. Build Local Inverted Index (Optimization: Load only relevant neighborhood if possible, 
         # but for now we load members for simplicity or we do iterative SQL queries.
@@ -164,7 +171,7 @@ class ReasoningEngine:
 
             # B. SEMANTIC LEAP Expansion (Vector Similarity)
             # These bypass intersection checks because the link is semantic, not ID-based.
-            if use_semantic_leap and len(path) < max_depth: # Don't leap on last step
+            if use_semantic_leap and len(path) < max_depth and vectors_ok: # Don't leap on last step
                  current_concepts = [m.concept for m in current_edge.members]
                  
                  for concept in current_concepts:

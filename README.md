@@ -84,9 +84,9 @@ Por debajo es un sistema **GraphRAG + Wiki**: no solo busca texto, sino que extr
 | Qué hace | Cómo lo hace |
 |---|---|
 | **Búsqueda sin LLM** | Página **Search** dedicada: escribe y ves los pasajes que coinciden, con botón "View in PDF" que resalta el texto — sin necesidad de modelo de lenguaje |
-| **Búsqueda híbrida** | Combina búsqueda vectorial (sentido semántico) + texto completo (palabras exactas) con RRF |
+| **Búsqueda híbrida** | Combina búsqueda vectorial (sentido semántico) + texto completo (cualquier palabra, en el idioma de cada documento) con RRF sobre un conjunto amplio de candidatos |
 | **Embeddings vectoriales** | pgvector con índices HNSW para búsquedas ultrarrápidas incluso con millones de fragmentos |
-| **Re-ranking MMR** | Maximum Marginal Relevance para diversificar resultados y evitar redundancia |
+| **Re-ranking** | Cross-encoder opcional (`bge-reranker-v2-m3`, activo por defecto con GPU) + selección MMR para diversificar resultados y evitar redundancia |
 | **Chunking inteligente** | Segmentación semántica con LangChain RecursiveCharacterTextSplitter |
 | **Extracción profunda (Hypergraph)** | Análisis granular de eventos, definiciones y relaciones semánticas en dos pasadas LLM |
 | **Motor de Razonamiento** | Navegación BFS del grafo para descubrir conexiones no obvias entre conceptos de diferentes documentos |
@@ -191,10 +191,11 @@ El arranque de los contenedores no requiere red: los modelos de Whisper vienen i
 
 ### RAGService (`app/services/rag.py`)
 Motor principal de RAG que implementa:
-- Búsqueda híbrida: vector coseno (1024d) + ranking de texto completo → RRF → MMR → expansión por vecinos
-- Construcción de contexto con jerarquía documento/sección, historial, memorias y resultados web
-- Generación de respuestas con citas a fuentes y timestamps para audio/video
-- Token Budget Guard: verifica el contexto contra el límite del modelo y descarta chunks de menor ranking si excede
+- Búsqueda híbrida: vector coseno (1024d) + texto completo → RRF → re-ranking cross-encoder (opcional) → selección MMR → expansión por vecinos
+- Las preguntas de seguimiento se reescriben como consultas independientes (usando el historial) antes de buscar
+- Contexto en orden de lectura: fragmentos contiguos se fusionan en un solo pasaje numerado; la respuesta cita `[n]` y cada fuente lleva el mismo número
+- Token Budget Guard: si el prompt excede el límite del modelo recorta primero el historial antiguo, luego los fragmentos de menor ranking
+- Chat normal y streaming comparten exactamente el mismo pipeline
 
 ### LLMClient (`app/services/llm_client.py`)
 Cliente unificado para múltiples proveedores:
@@ -423,7 +424,7 @@ Usa `host.docker.internal`, no `localhost`: dentro de un contenedor `localhost` 
 
 Notas:
 - Los **embeddings corren en CPU** en modo slim, dejando la GPU libre para tu propio servidor.
-- **Cambiar de modo es seguro**: el preset slim no toca `EMBEDDING_MODEL` ni `EMBEDDING_DIMENSION`, así que tus documentos y vectores siguen siendo válidos.
+- **Cambiar de modo es seguro**: ningún preset toca `EMBEDDING_MODEL` ni `EMBEDDING_DIMENSION`, así que tus documentos y vectores siguen siendo válidos. Cambiar de modelo es el procedimiento de re-embed, no un preset.
 - Los presets solo escriben `.env` si no existe. Para migrar una instalación existente, edita esas tres claves a mano.
 
 ---
@@ -459,7 +460,7 @@ ya es la versión CPU/MPS.
 | `ANTHROPIC_API_KEY` | `sk-ant-...` | API key de Anthropic |
 | `ANTHROPIC_MODEL` | `claude-sonnet-4-20250514`, etc. | Modelo de Anthropic |
 | `LOCAL_LLM_BASE_URL` | `http://host.docker.internal:1234/v1` | URL del servidor local compatible con OpenAI |
-| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2`, `BAAI/bge-m3` | Modelo de embeddings |
+| `EMBEDDING_MODEL` | `BAAI/bge-m3` (por defecto), `Qwen/Qwen3-Embedding-0.6B` | Modelo de embeddings; solo en `.env`, y cambiarlo exige re-embed |
 | `EMBEDDING_DIMENSION` | `384`, `1024` | Dimensión del vector, debe coincidir con el modelo |
 | `EMBEDDING_DEVICE` | `auto`, `cpu`, `cuda`, `mps` | Dispositivo para generar embeddings |
 | `EMBEDDING_BATCH_SIZE` | `0` (auto), `32`, `64`, `128` | Tamaño de lote (0 = auto según VRAM) |
@@ -472,13 +473,26 @@ ya es la versión CPU/MPS.
 | `WEB_SEARCH_PROVIDER` | `duckduckgo`, `tavily`, `brave` | Proveedor de búsqueda web |
 | `MEMORY_ENABLED` | `true`, `false` | Activar memoria a largo plazo |
 
+### Cambiar el modelo de embeddings
+
+La biblioteca guarda qué modelo produjo sus vectores (tabla `library_embedding_model`). Si la configuración (`EMBEDDING_MODEL` / `EMBEDDING_DIMENSION`) no coincide, MNEMOS no mezcla espacios vectoriales: la búsqueda pasa a ser solo por palabras clave, los documentos nuevos esperan en `pending`, `/api/ready` devuelve `503` y Ajustes → Chat muestra un aviso. Nada falla ni se pierde.
+
+1. Comprueba el estado: `docker exec dev-app-1 flask embedding-status`.
+2. Cambia `EMBEDDING_MODEL` y `EMBEDDING_DIMENSION` en `.env` (es el único sitio donde se fijan; `docker-compose.yml` los pasa a `app`, `worker` y `mcp`) y reinicia los tres.
+3. Re-embebe: Ajustes → Chat → *Re-embed all documents*, o `docker exec dev-app-1 flask reembed-all`. Antes de tocar un vector se guarda una copia de los vectores actuales (snapshot); si esa copia falla, nada cambia. Durante el re-embed la búsqueda es solo por palabras clave.
+4. Para volver atrás: `docker exec dev-app-1 flask reembed-rollback` (muestra qué haría) y luego `--yes` para restaurar exactamente los vectores anteriores, también tras un re-embed interrumpido. Devuelve la configuración al modelo anterior y reinicia.
+
+Una biblioteca con vectores pero sin registro (p. ej. restaurada desde un dump anterior) queda en `unrecorded`: `flask embedding-adopt --yes` registra el modelo configurado, solo si de verdad fue el que produjo esos vectores. La reversión y la adopción son solo por CLI: la API es accesible desde la LAN sin autenticación.
+
+Si un re-embed se interrumpe (reinicio del worker, falta de memoria), la biblioteca queda en `partial`: puede tener vectores de dos modelos, así que la búsqueda vectorial sigue apagada **aunque devuelvas la configuración al modelo anterior**. Vuelve a lanzar el re-embed (conserva la copia original de los vectores) o ejecuta `flask reembed-rollback --yes`. La reversión se rechaza mientras haya documentos procesándose. Si un worker murió a mitad de tarea: `flask documents-requeue-stuck` lista los documentos atascados en `processing` (`--yes` los vuelve a encolar; si ningún worker responde exige `--force`) y `flask reembed-clear-lock` muestra el bloqueo del re-embed (`--yes` lo borra; se niega mientras el re-embed siga vivo). Úsalos solo tras comprobar en el log que no hay nada en marcha. Si falta el índice HNSW (`flask embedding-status` lo avisa), `flask embedding-rebuild-index --yes` lo reconstruye.
+
 ---
 
 ## API — Endpoints Principales
 
 | Método | Ruta | Propósito |
 |---|---|---|
-| `POST` | `/api/documents/upload` | Subir documento (PDF, audio, video, YouTube, imagen) |
+| `POST` | `/api/documents/upload` | Subir documento (PDF, audio, video, YouTube, imagen); `text_only=true` lo indexa sin resumirlo (leyes, contratos) |
 | `POST` | `/api/documents/search` | Búsqueda de pasajes sin LLM (vector + FTS, sin generación) |
 | `GET` | `/api/documents/{id}/chunks` | Ventana de fragmentos alrededor de un índice (leer en contexto, EPUB/texto) |
 | `GET` | `/api/documents` | Listar documentos con estado |
@@ -492,7 +506,11 @@ ya es la versión CPU/MPS.
 | `GET` | `/api/wiki/search?q=...` | Búsqueda de conceptos (prefix + vector) |
 | `POST` | `/api/reasoning/traverse` | Navegación BFS entre conceptos |
 | `GET` | `/api/health` | Liveness (db + redis alcanzables) |
-| `GET` | `/api/ready` | Readiness (migraciones al día + sonda de llama.cpp) |
+| `GET` | `/api/ready` | Readiness (migraciones al día + modelo de embeddings coincide con la biblioteca + sonda de llama.cpp) |
+| `GET` | `/api/settings/embedding-status` | Modelo de embeddings de la biblioteca frente a la configuración (`ok` / `unset` / `mismatch` / `unrecorded` / `partial` / `unknown`) |
+| `POST` | `/api/settings/reembed` | Re-embeber la biblioteca (`202`; `409` si hay documentos procesándose, se reconstruye el grafo o ya corre un re-embed) |
+| `GET` | `/api/settings/reembed/status/{task_id}` | Progreso del re-embed (etapas `snapshot`, `resize`, `chunks`, `concepts`, `index`, `record`) |
+| `POST` | `/api/documents/backfill-concepts` | Crear conceptos desde los metadatos (`409` si los vectores no se pueden escribir ahora) |
 | `GET` | `/api/settings/llm-availability` | Estado del LLM (`unconfigured` / `unreachable` / `available`) |
 
 Documentación interactiva completa en [`landing-page/api-docs.html`](../landing-page/api-docs.html).
@@ -536,11 +554,25 @@ WHISPER_MODEL=medium         # tiny, base, small, medium, large-v3
 WHISPER_DEVICE=cuda          # cpu, cuda
 ```
 
-### Ponderación de Búsqueda Híbrida (en `app/services/rag.py`)
-```python
-# Por defecto: 70% vectorial + 30% texto completo
-hybrid_score = (similarity * 0.7) + (rank * 0.3)
+### Recuperación y Re-ranking (en `.env` / `config/settings.py`)
+```env
+RETRIEVAL_CANDIDATE_MULTIPLIER=4   # candidatos por búsqueda = top_k × 4 (mínimo 40, máximo 200)
+RETRIEVAL_MIN_CANDIDATES=40
+RERANKER_ENABLED=auto              # auto (solo con embeddings locales en GPU), true, false
+RERANKER_MODEL=BAAI/bge-reranker-v2-m3   # también soportado: Qwen/Qwen3-Reranker-0.6B
+RERANK_CANDIDATES=30               # cuántos candidatos fusionados reordena el cross-encoder
 ```
+Para medir la calidad de recuperación con tus propios documentos: `docker exec dev-app-1 python -m app.evaluation.retrieval_eval uploads/eval/cases.json --k 10` (recall@k y MRR; los casos se escriben con el asistente de más abajo). Para comparar rerankers en una sola ejecución, repite `--reranker`: `... --reranker BAAI/bge-reranker-v2-m3 --reranker Qwen/Qwen3-Reranker-0.6B --reranker none` (`none` = orden fusionado, sin reranking). Cada informe indica el modelo de embeddings y el reranker usados.
+
+Para escribir los casos sin leer filas de la base de datos, usa el asistente (solo lee la biblioteca; guarda los casos en `data/uploads/eval/cases.json`, que persiste y está en `.gitignore`):
+```bash
+docker exec dev-app-1 python -m app.evaluation.case_helper docs --match manual          # ids cortos de documentos
+docker exec dev-app-1 python -m app.evaluation.case_helper find "qué significa el error E42" --doc 3f2a9c1b --grep E42
+docker exec dev-app-1 python -m app.evaluation.case_helper show 3f2a9c1b 17             # confirma el pasaje
+docker exec dev-app-1 python -m app.evaluation.case_helper add uploads/eval/cases.json --question "qué significa el error E42" --doc 3f2a9c1b --expect 3f2a9c1b:17
+docker exec dev-app-1 python -m app.evaluation.case_helper check uploads/eval/cases.json  # tras reprocesar documentos
+```
+Elige el pasaje que de verdad responde, no solo el primer resultado. `find` muestra también coincidencias de texto (`G`) que la recuperación (`R<n>`) no encontró. Ordena por fusión, sin reranker, para que los casos no favorezcan a ningún reranker; `--rerank` usa el configurado.
 
 ### Búsqueda Web
 ```env
@@ -596,7 +628,7 @@ Los ~29 tools están organizados por dominio (módulos `tools_*.py`). Los princi
 - **Grafo / Wiki**: `search_concepts`, `list_concepts`, `get_concept_article`, `traverse_concepts`
 - **Colecciones**: `list_collections`, `create_collection`, `get_collection_documents`, `add_document_to_collection`, `remove_document_from_collection`
 - **Conversaciones y memoria**: `list_conversations`, `get_conversation`, `search_conversations`, `create_conversation`, `get_user_memories`, `delete_memory`
-- **Ajustes**: `get_system_prompts`, `get_active_settings`, `reprocess_document_hypergraph`
+- **Ajustes**: `get_system_prompts`, `get_active_settings`, `get_embedding_status` (solo lectura: el re-embed y la reversión no tienen tool MCP, a propósito), `reprocess_document_hypergraph`
 - **Reportes**: `generate_pdf_report`
 
 ---
@@ -840,9 +872,9 @@ Under the hood it's a **GraphRAG + Wiki** system: it doesn't just search text, i
 | What | How |
 |---|---|
 | **LLM-free Search** | Dedicated **Search** page: type a query and see the matching passages, with a "View in PDF" button that highlights the text — no language model required |
-| **Hybrid Search** | Vector search (meaning) + full-text search (keywords) combined with RRF |
+| **Hybrid Search** | Vector search (meaning) + full-text search (any word, in each document's own language) fused with RRF over a wide candidate pool |
 | **Vector Embeddings** | pgvector with HNSW indexes for fast similarity search |
-| **MMR Re-ranking** | Maximum Marginal Relevance for diverse results |
+| **Re-ranking** | Optional cross-encoder (`bge-reranker-v2-m3`, on by default with a GPU) + MMR selection for diverse, non-redundant results |
 | **Smart Chunking** | Semantic text segmentation with LangChain RecursiveCharacterTextSplitter |
 | **Hypergraph Extraction** | Two-pass LLM analysis of events, definitions, and semantic relationships |
 | **Reasoning Engine** | BFS graph traversal to discover non-obvious connections across documents |
@@ -947,9 +979,11 @@ Container start requires no network: the Whisper model ships baked into the imag
 
 ### RAGService (`app/services/rag.py`)
 Main RAG engine implementing:
-- Hybrid search: cosine vector (1024d) + full-text ranking → RRF → MMR → neighbor window expansion
-- Context building with document/section hierarchy, history, memories, and web results
-- Response generation with source citations and timestamps for audio/video
+- Hybrid search: cosine vector (1024d) + full-text → RRF → optional cross-encoder rerank → MMR selection → neighbor window expansion
+- Follow-up questions are rewritten into standalone queries (using the conversation) before retrieval
+- Reading-order context: adjacent chunks merge into one numbered passage; answers cite `[n]` and each source carries the same number
+- Token Budget Guard: when the prompt exceeds the model limit it trims old history first, then the lowest-ranked chunks
+- Regular and streaming chat share exactly the same pipeline
 - Token Budget Guard: checks context against model limit, drops lowest-ranked chunks if exceeded
 
 ### LLMClient (`app/services/llm_client.py`)
@@ -1179,10 +1213,31 @@ Use `host.docker.internal`, not `localhost` — inside a container `localhost` i
 
 Notes:
 - **Embeddings run on CPU** in slim mode, leaving your GPU entirely to your own LLM server.
-- **Switching modes is safe**: the slim preset doesn't touch `EMBEDDING_MODEL` or `EMBEDDING_DIMENSION`, so your existing documents and vectors stay valid.
+- **Switching modes is safe**: no preset touches `EMBEDDING_MODEL` or `EMBEDDING_DIMENSION`, so your existing documents and vectors stay valid. Changing the model is the re-embed procedure, not a preset.
 - Presets only write `.env` when one doesn't exist. To convert an existing install, edit those three keys by hand.
 
 ---
+
+### Native macOS, no containers
+
+On an Apple Silicon Mac, MNEMOS runs directly on the system, without Docker or Podman: the same processes as
+`docker-compose` (the app under gunicorn and the Celery worker, with their Redis), with PostgreSQL + pgvector and
+Ollama installed on the Mac.
+
+**Requirements**: Python 3.11, PostgreSQL with pgvector, Redis (`brew install redis`), ffmpeg and cairo
+(`brew install ffmpeg cairo`), and Ollama with the embedding model (`ollama pull bge-m3`).
+
+```bash
+cp .env.macos.example .env.macos       # and set your DATABASE_URL
+scripts/macos-native.sh install        # creates .venv-macos with the pinned dependencies (CPU build)
+scripts/macos-native.sh up             # Redis if needed, migrations, app and worker → http://127.0.0.1:8300
+scripts/macos-native.sh status         # what is running and whether the API answers
+scripts/macos-native.sh down           # stops everything it started
+```
+
+`requirements.lock.txt` was compiled in a CUDA environment; the script drops the `nvidia-*`, `cuda-*` and `triton`
+lines, which do not exist on macOS, as the `Dockerfile` does for the CPU image. On macOS, PyPI's torch is already
+the CPU/MPS build. Not yet tested natively: the SPA, the MCP server and audio/video transcription.
 
 ## Key Environment Variables
 
@@ -1194,7 +1249,7 @@ Notes:
 | `ANTHROPIC_API_KEY` | `sk-ant-...` | Anthropic API key |
 | `ANTHROPIC_MODEL` | `claude-sonnet-4-20250514`, etc. | Anthropic model |
 | `LOCAL_LLM_BASE_URL` | `http://host.docker.internal:1234/v1` | Local OpenAI-compatible server URL |
-| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2`, `BAAI/bge-m3` | Embedding model |
+| `EMBEDDING_MODEL` | `BAAI/bge-m3` (default), `Qwen/Qwen3-Embedding-0.6B` | Embedding model; set in `.env` only, changing it needs a re-embed |
 | `EMBEDDING_DIMENSION` | `384`, `1024` | Vector dimension, must match model |
 | `EMBEDDING_DEVICE` | `auto`, `cpu`, `cuda`, `mps` | Device for embeddings |
 | `EMBEDDING_BATCH_SIZE` | `0` (auto), `32`, `64`, `128` | Batch size (0 = auto by VRAM) |
@@ -1207,13 +1262,26 @@ Notes:
 | `WEB_SEARCH_PROVIDER` | `duckduckgo`, `tavily`, `brave` | Web search provider |
 | `MEMORY_ENABLED` | `true`, `false` | Enable long-term memory |
 
+### Changing the embedding model
+
+The library records which model produced its vectors (table `library_embedding_model`). When the configuration (`EMBEDDING_MODEL` / `EMBEDDING_DIMENSION`) disagrees, MNEMOS does not mix vector spaces: search becomes keyword-only, new documents wait in `pending`, `/api/ready` returns `503`, and Settings → Chat shows a warning. Nothing fails and nothing is lost.
+
+1. Check the state: `docker exec dev-app-1 flask embedding-status`.
+2. Change `EMBEDDING_MODEL` and `EMBEDDING_DIMENSION` in `.env` (the only place they are set; `docker-compose.yml` passes them to `app`, `worker` and `mcp`) and restart the three.
+3. Re-embed: Settings → Chat → *Re-embed all documents*, or `docker exec dev-app-1 flask reembed-all`. A copy of the current vectors (the snapshot) is saved before any vector is touched; if that copy fails, nothing changes. Search is keyword-only while the re-embed runs.
+4. To go back: `docker exec dev-app-1 flask reembed-rollback` (prints what it would do), then `--yes` to restore the previous vectors exactly, also after an interrupted re-embed. Set the configuration back to the previous model and restart.
+
+A library with vectors but no record (e.g. restored from an older dump) is `unrecorded`: `flask embedding-adopt --yes` records the configured model, only if it really produced those vectors. Rollback and adopt are CLI-only: the API is reachable from the LAN without authentication.
+
+If a re-embed is interrupted (worker restart, out of memory), the library is `partial`: it may hold vectors from two models, so vector search stays off **even if you set the configuration back to the old model**. Run the re-embed again (it keeps the original copy of the vectors) or run `flask reembed-rollback --yes`. Rollback is refused while documents are processing. If a worker died mid-task: `flask documents-requeue-stuck` lists documents stuck in `processing` (`--yes` requeues them; when no worker answers it needs `--force`) and `flask reembed-clear-lock` shows the re-embed lock (`--yes` deletes it; refused while the re-embed is still alive). Use them only after the log shows nothing is running. If the HNSW index is missing (`flask embedding-status` says so), `flask embedding-rebuild-index --yes` rebuilds it.
+
 ---
 
 ## API — Main Endpoints
 
 | Method | Route | Purpose |
 |---|---|---|
-| `POST` | `/api/documents/upload` | Upload a document (PDF, audio, video, YouTube, image) |
+| `POST` | `/api/documents/upload` | Upload a document (PDF, audio, video, YouTube, image); `text_only=true` indexes it without summarizing it (laws, contracts) |
 | `POST` | `/api/documents/search` | LLM-free passage search (vector + FTS, no generation) |
 | `GET` | `/api/documents/{id}/chunks` | Window of chunks around an index (read in context, EPUB/text) |
 | `GET` | `/api/documents` | List all documents with status |
@@ -1227,7 +1295,11 @@ Notes:
 | `GET` | `/api/wiki/search?q=...` | Concept search (prefix + vector) |
 | `POST` | `/api/reasoning/traverse` | BFS traversal between concepts |
 | `GET` | `/api/health` | Liveness (db + redis reachable) |
-| `GET` | `/api/ready` | Readiness (migrations current + llama.cpp probe) |
+| `GET` | `/api/ready` | Readiness (migrations current + embedding model matches the library + llama.cpp probe) |
+| `GET` | `/api/settings/embedding-status` | The library's embedding model against the configuration (`ok` / `unset` / `mismatch` / `unrecorded` / `partial` / `unknown`) |
+| `POST` | `/api/settings/reembed` | Re-embed the library (`202`; `409` while documents are processing, the graph is being rebuilt, or a re-embed runs) |
+| `GET` | `/api/settings/reembed/status/{task_id}` | Re-embed progress (stages `snapshot`, `resize`, `chunks`, `concepts`, `index`, `record`) |
+| `POST` | `/api/documents/backfill-concepts` | Create concepts from document metadata (`409` when vectors cannot be written now) |
 | `GET` | `/api/settings/llm-availability` | LLM state (`unconfigured` / `unreachable` / `available`) |
 
 Full interactive API docs at [`landing-page/api-docs.html`](../landing-page/api-docs.html).
@@ -1271,11 +1343,25 @@ WHISPER_MODEL=medium         # tiny, base, small, medium, large-v3
 WHISPER_DEVICE=cuda          # cpu, cuda
 ```
 
-### Hybrid Search Weights (in `app/services/rag.py`)
-```python
-# Default: 70% vector + 30% full-text
-hybrid_score = (similarity * 0.7) + (rank * 0.3)
+### Retrieval and Reranking (in `.env` / `config/settings.py`)
+```env
+RETRIEVAL_CANDIDATE_MULTIPLIER=4   # candidates per search pass = top_k × 4 (min 40, max 200)
+RETRIEVAL_MIN_CANDIDATES=40
+RERANKER_ENABLED=auto              # auto (only with local embeddings on a GPU), true, false
+RERANKER_MODEL=BAAI/bge-reranker-v2-m3   # also supported: Qwen/Qwen3-Reranker-0.6B
+RERANK_CANDIDATES=30               # how many fused candidates the cross-encoder reorders
 ```
+To measure retrieval quality on your own documents: `docker exec dev-app-1 python -m app.evaluation.retrieval_eval uploads/eval/cases.json --k 10` (recall@k and MRR; write the cases with the helper below). To compare rerankers in one run, repeat `--reranker`: `... --reranker BAAI/bge-reranker-v2-m3 --reranker Qwen/Qwen3-Reranker-0.6B --reranker none` (`none` = fused order, no reranking). Every report names the embedding model and reranker used.
+
+To write cases without reading database rows, use the helper. It only reads the library, and it saves cases to `data/uploads/eval/cases.json`, which persists and is gitignored:
+```bash
+docker exec dev-app-1 python -m app.evaluation.case_helper docs --match manual          # short document ids
+docker exec dev-app-1 python -m app.evaluation.case_helper find "what does error E42 mean" --doc 3f2a9c1b --grep E42
+docker exec dev-app-1 python -m app.evaluation.case_helper show 3f2a9c1b 17             # confirm the passage
+docker exec dev-app-1 python -m app.evaluation.case_helper add uploads/eval/cases.json --question "what does error E42 mean" --doc 3f2a9c1b --expect 3f2a9c1b:17
+docker exec dev-app-1 python -m app.evaluation.case_helper check uploads/eval/cases.json  # after reprocessing documents
+```
+Pick the passage that actually answers the question, not just the top hit. `find` also lists text matches (`G`) that retrieval (`R<n>`) missed. It ranks in fused order, without a reranker, so the cases don't favour any reranker; `--rerank` uses the configured one.
 
 ### Web Search
 ```env
@@ -1331,7 +1417,7 @@ This is just one concrete client — any MCP client is configured the same way, 
 - **Graph / Wiki**: `search_concepts`, `list_concepts`, `get_concept_article`, `traverse_concepts`
 - **Collections**: `list_collections`, `create_collection`, `get_collection_documents`, `add_document_to_collection`, `remove_document_from_collection`
 - **Conversations & memory**: `list_conversations`, `get_conversation`, `search_conversations`, `create_conversation`, `get_user_memories`, `delete_memory`
-- **Settings**: `get_system_prompts`, `get_active_settings`, `reprocess_document_hypergraph`
+- **Settings**: `get_system_prompts`, `get_active_settings`, `get_embedding_status` (read-only: re-embed and rollback have no MCP tool, on purpose), `reprocess_document_hypergraph`
 - **Reports**: `generate_pdf_report`
 
 ---

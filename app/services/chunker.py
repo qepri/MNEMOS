@@ -1,6 +1,5 @@
 from typing import List
 from config.settings import settings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 class ChunkerService:
     @staticmethod
@@ -27,6 +26,11 @@ class ChunkerService:
         """
         Uses LangChain's RecursiveCharacterTextSplitter for semantic chunking.
         """
+        # Lazy: the package __init__ imports sentence-transformers (and torch)
+        # when installed, so a module-level import made every create_app() heavy
+        # (011 debt D1).
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+
         size, overlap = ChunkerService._get_chunk_settings(chunk_size, chunk_overlap)
         
         splitter = RecursiveCharacterTextSplitter(
@@ -39,7 +43,7 @@ class ChunkerService:
         return splitter.split_text(text)
 
     @staticmethod
-    def strip_overlap(previous: str, following: str, max_overlap: int = None) -> str:
+    def strip_overlap(previous: str, following: str, max_overlap: int = None, overlap: int = None) -> str:
         """
         Return `following` with its leading overlap against `previous` removed.
 
@@ -51,10 +55,14 @@ class ChunkerService:
         The longest suffix of `previous` that starts `following` wins, tried
         from long to short so a short accidental match ("of the ") is not
         mistaken for the real overlap.
+
+        Pass `overlap` when stitching many pairs: it skips the per-call
+        UserPreferences lookup that resolves the configured value.
         """
         if not previous or not following:
             return following
-        _, overlap = ChunkerService._get_chunk_settings(None, max_overlap)
+        if overlap is None:
+            _, overlap = ChunkerService._get_chunk_settings(None, max_overlap)
         limit = min(overlap * 2 or 200, len(previous), len(following))
         for n in range(limit, 19, -1):
             if previous.endswith(following[:n]):

@@ -13,6 +13,21 @@ configure_logging()
 logger = logging.getLogger(__name__)
 
 
+def _embedding_model_status() -> dict:
+    """Feature 011 guard: are the stored vectors the configured model's?
+
+    `mismatch` and `unrecorded` make readiness 503: search still answers, but
+    keyword-only, which an operator must see. `unset` (empty library) is fine.
+    """
+    try:
+        from app.services import embedding_record
+        state = embedding_record.state()
+        return {"ok": state not in embedding_record.BLOCKING_STATES, "state": state}
+    except Exception as exc:  # noqa: BLE001 - readiness must answer, not raise
+        db.session.rollback()
+        return {"ok": False, "state": "unknown", "detail": str(exc)}
+
+
 def _migration_status() -> dict:
     """Compare the DB's Alembic revision against the migration scripts' head."""
     try:
@@ -180,6 +195,7 @@ def create_app():
             payload["redis"] = False
 
         payload["migrations"] = _migration_status()
+        payload["embedding_model"] = _embedding_model_status()
 
         # Slim deployments never start the llamacpp container, so probing it
         # would pin readiness at 503 forever. Keyed on settings (a deploy-time
@@ -194,6 +210,7 @@ def create_app():
             payload["db"]
             and payload["redis"]
             and payload["migrations"]["ok"]
+            and payload["embedding_model"]["ok"]
             and (not uses_llamacpp or payload["llamacpp"]["ok"])
         )
         payload["status"] = "ready" if ok else "not_ready"

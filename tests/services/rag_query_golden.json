@@ -1,16 +1,17 @@
 {
   "docs_selected.sources": [
     {
+      "citation": 1,
       "document": "paris.pdf",
       "location": "",
       "type": "chunk"
     }
   ],
-  "docs_selected.system": "You are a helpful assistant that answers questions based ONLY on the provided context.\nIf the information is not in the context, say so.\nAlways cite the sources using the strict format: [Source: filename] when relevant.\nProvide detailed and comprehensive answers. Use markdown (bold, lists, headers) to structure your response.",
-  "docs_selected.user": "Context from Documents and Web:\n=== Document: paris.pdf ===\n\n- : Paris is the capital of France.\n\n\n\n\nCurrent Question: What is the capital of France?\n\nAnswer in detail and comprehensively.",
+  "docs_selected.system": "You are a helpful assistant that answers questions using ONLY the numbered passages in the provided context.\nIf the answer is not in the context, say so plainly instead of guessing.\nCite the passages that support each claim with their number in square brackets, e.g. [1] or [2][3]. Only cite numbers that appear in the context.\nBe thorough without padding, and use markdown (bold, lists, headers) when it helps structure the answer.",
+  "docs_selected.user": "Context from Documents and Web:\n=== Document: paris.pdf ===\n\n[1]\nParis is the capital of France.\n\nCurrent Question: What is the capital of France?",
   "images.system": "You are a helpful assistant. Answer the user's questions to the best of your ability.\nProvide detailed and comprehensive answers. Use markdown (bold, lists, headers) to structure your response.",
-  "images.user": "Current Question: What is in this image?\n\nAnswer in detail and comprehensively.",
-  "over_budget.user": "Context from Documents and Web:\n=== Document: big.pdf ===\n\n- : Passage number 0 about topic 0: lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum \n\n\n\n\nCurrent Question: Summarize everything.\n\nAnswer in detail and comprehensively.",
+  "images.user": "Current Question: What is in this image?",
+  "over_budget.user": "Context from Documents and Web:\n=== Document: big.pdf ===\n\n[1]\nPassage number 1 about topic 1: lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum \nPassage number 2 about topic 2: lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum \n\n[2]\nPassage number 6 about topic 6: lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum \nPassage number 7 about topic 7: lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum lorem ipsum\n\nCurrent Question: Summarize everything.",
   "vanilla.system": "You are a helpful assistant. Answer the user's questions to the best of your ability.\nProvide detailed and comprehensive answers. Use markdown (bold, lists, headers) to structure your response.",
-  "vanilla.user": "Current Question: Tell me a joke.\n\nAnswer in detail and comprehensively."
+  "vanilla.user": "Current Question: Tell me a joke."
 }

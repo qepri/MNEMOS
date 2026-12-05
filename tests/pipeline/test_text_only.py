@@ -57,3 +57,19 @@ def test_backfill_never_counts_text_only(client, db_session):
     after = client.get('/api/documents/llm-backfill').get_json()
     assert after['needs_summary'] == before['needs_summary']
     assert after['needs_concepts'] == before['needs_concepts']
+
+
+def test_hypergraph_task_refuses_text_only_and_keeps_the_status(committing_db):
+    """The task marks documents `processing` before its guard; a text_only document
+    must be refused before that, or it would be left `processing` for good."""
+    from app.tasks.processing import reprocess_hypergraph_task
+
+    doc = make_document(committing_db, status="completed", metadata_={"text_only": True})
+    committing_db.commit()
+
+    result = reprocess_hypergraph_task.apply(args=[str(doc.id)]).get()
+
+    committing_db.refresh(doc)
+    assert result == "Skipped: text_only"
+    assert doc.status == "completed"
+    assert doc.metadata_["pipeline"]["hypergraph"]["reason"] == "text_only"

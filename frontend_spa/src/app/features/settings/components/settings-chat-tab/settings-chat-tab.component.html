@@ -156,11 +156,17 @@
     <!-- Re-embed Library -->
     <div class="bg-panel border border-divider rounded-xl p-4 sm:p-6">
         <h2 class="text-lg font-semibold mb-2">Re-embed Library</h2>
+        @if (embeddingBanner(); as banner) {
+            <div class="mb-4 p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-sm" role="alert"
+                data-testid="embedding-banner">
+                {{ banner }}
+            </div>
+        }
         <p class="text-xs text-secondary mb-4">
             Rebuilds chunk and concept vectors with the current embedding model. Use this after
             switching hardware preset or changing <code>EMBEDDING_MODEL</code>. Source text,
-            summaries, and the hypergraph topology are preserved. <strong>Back up your database
-            first</strong> (see <code>CLAUDE.md</code>).
+            summaries, and the hypergraph topology are preserved. The current vectors are saved
+            first and can be restored with <code>flask reembed-rollback --yes</code>.
         </p>
         <button type="button"
             (click)="handleReembedLibrary()"
@@ -171,7 +177,7 @@
         @if (reembedState()) {
             <div class="mt-4 text-sm">
                 <div class="flex justify-between mb-1">
-                    <span>Stage: {{ reembedStage() || '—' }} ({{ reembedState() }})</span>
+                    <span>Stage: {{ reembedStageLabel() }} ({{ reembedState() }})</span>
                     <span>{{ reembedDone() }} / {{ reembedTotal() }}</span>
                 </div>
                 <div class="w-full bg-input rounded-full h-2 overflow-hidden">

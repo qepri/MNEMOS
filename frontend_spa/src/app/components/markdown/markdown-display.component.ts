@@ -4,6 +4,7 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { ToastrService } from 'ngx-toastr';
 import { marked } from 'marked';
 import katex from 'katex';
+import { linkNumericCitations } from './citations';
 
 @Component({
   selector: 'app-markdown-display',
@@ -185,6 +186,8 @@ export class MarkdownDisplayComponent implements AfterViewChecked {
       html = html.replace(/\[Source:\s*([^\]]+)\]/g, (match, sourceName) => {
         return `<span class="citation" data-source="${sourceName.trim()}">${match}</span>`;
       });
+      // Numbered passage citations: [1], [2][3], [1, 4]
+      html = linkNumericCitations(html);
 
       this.sanitizedContent.set(this.sanitizer.bypassSecurityTrustHtml(html));
       this.lastRenderedContent = raw;
@@ -233,9 +236,9 @@ export class MarkdownDisplayComponent implements AfterViewChecked {
     // Handle Citations
     const citation = target.closest('.citation');
     if (citation) {
-      const sourceName = citation.getAttribute('data-source');
-      if (sourceName) {
-        this.citationClick.emit(sourceName);
+      const ref = citation.getAttribute('data-citation') ?? citation.getAttribute('data-source');
+      if (ref) {
+        this.citationClick.emit(ref);
         event.stopPropagation();
         return;
       }

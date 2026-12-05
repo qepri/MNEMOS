@@ -329,15 +329,31 @@ def pull_model_gguf():
 
 @bp.route('/reembed', methods=['POST'])
 def reembed_library():
-    """Kick off a re-embed of every chunk and concept with the current EMBEDDING_MODEL."""
-    from app.tasks.reembed import reembed_all
+    """Kick off a re-embed of every chunk and concept with the current EMBEDDING_MODEL.
+
+    202 when queued; 409 {"error","reason","documents"?} when a document is
+    processing or a re-embed already runs (checked before anything is queued).
+    The task snapshots the current vectors first; rollback is CLI-only
+    (`flask reembed-rollback --yes`).
+    """
+    from app.tasks.reembed import preflight, reembed_all
+    refusal = preflight()
+    if refusal:
+        return jsonify(refusal), 409
     task = reembed_all.delay()
     return jsonify({
         "status": "started",
         "task_id": task.id,
         "target_model": settings.EMBEDDING_MODEL,
         "target_dimension": settings.EMBEDDING_DIMENSION,
-    })
+    }), 202
+
+
+@bp.route('/embedding-status', methods=['GET'])
+def embedding_status():
+    """The library's embedding model record against the configuration (always 200)."""
+    from app.services import embedding_record
+    return jsonify(embedding_record.status())
 
 
 @bp.route('/reembed/status/<task_id>', methods=['GET'])

@@ -1,6 +1,4 @@
-import whisper
 import gc
-import torch
 import logging
 from typing import List, Dict
 from config.settings import settings
@@ -250,6 +248,8 @@ class TranscriptionService:
     @classmethod
     def _load_local_model(cls, target_model: str):
         """Helper to load local model matching get_model logic."""
+        import torch  # lazy, with whisper: only transcription loads them (011 debt D1)
+        import whisper
         if cls._model is not None and cls._current_model_name == target_model:
             return cls._model
             

@@ -130,6 +130,39 @@ def no_tiktoken_download(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def reranker_disabled(monkeypatch):
+    """The cross-encoder reranker is a multi-GB model download. Off by default
+    in tests; a test that exercises reranking patches `reranker.rerank`.
+    """
+    from config.settings import settings
+    from app.services import reranker
+
+    monkeypatch.setattr(settings, "RERANKER_ENABLED", "false")
+    reranker.reset()
+    yield
+    reranker.reset()
+
+
+@pytest.fixture(autouse=True)
+def embedding_guard_ok(request, monkeypatch):
+    """Feature 011 guard (app/services/embedding_record.py): most tests seed
+    chunks without writing the library's embedding model record, which the
+    real guard reads as `unrecorded` and answers with keyword-only search and
+    deferred ingest. Stub it to `ok` and no active re-embed, unless the test is
+    marked `embedding_guard`, in which case the real guard runs against the
+    test database and the test Redis.
+    """
+    from app.services import embedding_record
+
+    embedding_record.reset_cache()
+    if request.node.get_closest_marker("embedding_guard") is None:
+        monkeypatch.setattr(embedding_record, "state", lambda: embedding_record.OK)
+        monkeypatch.setattr(embedding_record, "reembed_active", lambda: False)
+    yield
+    embedding_record.reset_cache()
+
+
+@pytest.fixture(autouse=True)
 def no_external_network(monkeypatch):
     """Fail loudly on any real outbound connection that isn't localhost
     (i.e. not one of our test containers). A missing fake_llm/fake_embeddings
@@ -219,3 +252,69 @@ def tmp_uploads(tmp_path, monkeypatch):
     upload_dir.mkdir()
     monkeypatch.setattr(settings, "UPLOAD_FOLDER", str(upload_dir))
     return upload_dir
+
+
+_GUARD_TABLES = ("library_embedding_model", "embedding_snapshot", "embedding_snapshot_meta",
+                 "hyper_edge_members", "hyper_edges", "concepts", "chunks", "documents")
+
+
+class _GuardEnv:
+    """Helpers for tests marked `embedding_guard` (feature 011, US2)."""
+
+    MODEL = "test/model-a"
+    DIMENSION = 1024
+
+    def __init__(self, session):
+        self.session = session
+
+    def set_record(self, model=None, dimension=None, set_by="adopt"):
+        from app.extensions import db
+
+        self.session.execute(db.text(
+            "INSERT INTO library_embedding_model (id, model, dimension, set_by) "
+            "VALUES (1, :m, :d, :s) ON CONFLICT (id) DO UPDATE SET model = EXCLUDED.model, "
+            "dimension = EXCLUDED.dimension, set_by = EXCLUDED.set_by"),
+            {"m": model or self.MODEL, "d": dimension or self.DIMENSION, "s": set_by})
+        self.session.commit()
+
+    def record(self):
+        from app.extensions import db
+
+        row = self.session.execute(db.text(
+            "SELECT model, dimension, set_by FROM library_embedding_model")).first()
+        self.session.commit()  # end the read transaction (tasks under test take locks)
+        return tuple(row) if row else None
+
+    def redis(self):
+        from app.services import embedding_record
+
+        return embedding_record._redis()
+
+
+@pytest.fixture
+def guard_env(committing_db, monkeypatch):
+    """Real guard, clean guard tables, configured model `test/model-a` (1024).
+
+    Truncates the library tables before and after: the guard's `unrecorded`
+    state reads "any embedded chunk", so a chunk left by another test would
+    change the answer.
+    """
+    from app.extensions import db
+    from app.services import embedding_record
+    from config.settings import settings
+
+    def _clean():
+        committing_db.rollback()
+        committing_db.execute(db.text(f"TRUNCATE TABLE {', '.join(_GUARD_TABLES)} CASCADE"))
+        committing_db.commit()
+        embedding_record._redis().delete(embedding_record.REEMBED_KEY)
+        embedding_record.reset_cache()
+
+    monkeypatch.setattr(settings, "EMBEDDING_MODEL", _GuardEnv.MODEL)
+    monkeypatch.setattr(settings, "EMBEDDING_DIMENSION", _GuardEnv.DIMENSION)
+    monkeypatch.setattr(embedding_record, "_redis_client", None)
+    _clean()
+    try:
+        yield _GuardEnv(committing_db)
+    finally:
+        _clean()
